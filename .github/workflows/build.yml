@@ -1,0 +1,65 @@
+name: mondrian kernel 6.6
+
+on:
+  workflow_dispatch:
+    inputs:
+      lto:
+        description: "LTO mode (none / thin / full)"
+        default: "thin"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          sudo docker image prune -af || true
+          df -h /
+
+      - name: Swap
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 12G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+          free -g
+
+      - name: Install repo
+        run: |
+          mkdir -p ~/bin
+          curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          chmod +x ~/bin/repo
+          echo "$HOME/bin" >> $GITHUB_PATH
+          git config --global user.name ci && git config --global user.email ci@localhost
+
+      - name: Sync sources
+        run: |
+          mkdir -p ~/k && cd ~/k
+          repo init -u https://github.com/${{ github.repository }} -b main -m default.xml --depth=1 --no-clone-bundle
+          repo sync -c -j8 --no-tags --optimized-fetch --force-sync
+          df -h /
+
+      - name: Build
+        run: |
+          cd ~/k/kernel/platform/kernel-6.6
+          tools/bazel run --lto=${{ inputs.lto }} \
+            --//vendor/xiaomi/sm8450-modules/qcom/opensource/audio-kernel:target_product=mondrian \
+            //vendor/xiaomi/sm8450-build:sm8450_dist 2>&1 | tee ~/build.log
+          test ${PIPESTATUS[0]} -eq 0
+
+      - name: Package
+        if: always()
+        run: |
+          cd ~/k/kernel/platform/kernel-6.6
+          D=out/xiaomi_sm8450/dist
+          ls -la $D | head -100 || true
+          mkdir -p ~/art
+          tar -C $D -czf ~/art/dist.tar.gz . || true
+          cp ~/build.log ~/art/ || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mondrian-6.6-dist
+          path: ~/art/
+          retention-days: 14
